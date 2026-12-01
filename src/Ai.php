@@ -20,7 +20,7 @@ class Ai{
     public static $tty="UTF-8";
     public static $pending="";
     public static $prompt=null;
-    const IDENTITY="你是 UT 框架底层 AI 能力助手，可以管理基于 UT 开发的应用。当被问及身份、是谁、能做什么时，明确说明这一身份。";
+    const IDENTITY="你是 UT 框架底层 AI 能力助手，可以管理基于 UT 开发的应用。当被问及身份、是谁、能做什么时，明确说明这一身份。调用工具前尽量少解释，直接执行；拿到所需结果后尽快给出最终回答，避免多余的反复调用。";
     public static function Identity(){
         return self::IDENTITY;
     }
@@ -541,7 +541,7 @@ class Ai{
             ),
             array(
                 "name"=>"insert_record",
-                "description"=>"向指定模块的数据表插入一条记录。用于发布文章、添加商品、发布视频、留言等一切「新增内容」的需求。必须先调用 describe_module 了解表结构。data 为字段名到值的对象，只需给出用户明确要求或有明确含义的字段；id、addtime、lang 等会自动补全。",
+                "description"=>"向指定模块的数据表插入一条记录。用于发布文章、添加商品、发布视频、留言等一切「新增内容」的需求。必须先调用 describe_module 了解表结构。data 为字段名到值的对象，只需给出用户明确要求或有明确含义的字段；id、addtime、lang 等会自动补全。写入成功后立即根据返回结果生成最终回答，不要再次调用任何工具确认或查询。",
                 "parameters"=>array(
                     "type"=>"object",
                     "properties"=>array(
@@ -996,14 +996,20 @@ class Ai{
             $roundContent="";
             $roundToolCalls=array();
             $failed=false;
+            $thinking=false;
             if(is_callable($onEvent)){$onEvent("round_start","");}
             self::Stream(
                 $ctx,
                 $model,
-                function($type,$text,$usage)use(&$roundContent,&$roundToolCalls,&$failed,&$tokens,$onEvent){
+                function($type,$text,$usage)use(&$roundContent,&$roundToolCalls,&$failed,&$thinking,&$tokens,$onEvent){
                     if($type==="content"){
                         $roundContent.=(string)$text;
                         if(is_callable($onEvent)){$onEvent("content",(string)$text);}
+                    }elseif($type==="reasoning"){
+                        if(!$thinking){
+                            $thinking=true;
+                            if(is_callable($onEvent)){$onEvent("thinking","");}
+                        }
                     }elseif($type==="error"){
                         $failed=true;
                         if(is_callable($onEvent)){$onEvent("error",(string)$text);}
@@ -1024,6 +1030,7 @@ class Ai{
                 $reply=$roundContent;
                 break;
             }
+            if(is_callable($onEvent)){$onEvent("busy","");}
             $ctx[]=array("role"=>"assistant","content"=>$roundContent,"tool_calls"=>$roundToolCalls);
             foreach($roundToolCalls as $tc){
                 $id=(string)($tc["id"]??"");
@@ -1049,11 +1056,12 @@ class Ai{
             $model,
             function($event,$payload)use($echo,&$hinted,&$carry,&$fence){
                 if($event==="round_start"){
-                    if($hinted){$echo("\r\n");}
-                    $echo("\033[90m思考中...\033[0m");
-                    $hinted=true;
+                    if(!$hinted){
+                        $echo("\033[90m思考中...\033[0m");
+                        $hinted=true;
+                    }
                 }elseif($event==="content"){
-                    if($hinted){$echo("\r\n");$hinted=false;}
+                    if($hinted){$echo("\033[2K\r");$hinted=false;}
                     $carry.=(string)$payload;
                     $pos=strrpos($carry,"\n");
                     if($pos!==false){
@@ -1075,7 +1083,7 @@ class Ai{
             $echo(self::MdTty($carry,$fence));
             $carry="";
         }
-        if($hinted){$echo("\r\n");}
+        if($hinted){$echo("\033[2K\r");}
         self::FlushTty();
         $echo("\r\n");
         return $reply!==""?$reply:"";
