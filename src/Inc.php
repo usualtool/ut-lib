@@ -425,7 +425,7 @@ class Inc{
         $bs5 = self::$pluginStyle[$plugin];
         if($bs5 && !self::$pluginGuardShown){
             self::$pluginGuardShown = true;
-            echo '<script>if(!document.querySelector(\'link[href*="bootstrap.ut-scope.min.css"]\')){document.write(\'<link rel="stylesheet" href="/assets/css/bootstrap.ut-scope.min.css">\');}if(!document.querySelector(\'script[src*="bootstrap.bundle.min.js"]\')&&typeof bootstrap==="undefined"){document.write(\'<script src="/assets/js/bootstrap.bundle.min.js"><\\/script>\');}if(typeof jQuery==="undefined"){document.write(\'<script src="/assets/js/jquery.min.js"><\\/script>\');}</script>' . "\n";
+            echo '<script>if(!document.querySelector(\'link[href*="bootstrap.min.css"]\')){document.write(\'<link rel="stylesheet" href="/assets/css/bootstrap.min.css">\');}if(!document.querySelector(\'script[src*="bootstrap.bundle.min.js"]\')&&typeof bootstrap==="undefined"){document.write(\'<script src="/assets/js/bootstrap.bundle.min.js"><\\/script>\');}if(typeof jQuery==="undefined"){document.write(\'<script src="/assets/js/jquery.min.js"><\\/script>\');}</script>' . "\n";
         }
         ob_start();
         include_once $pluginFile;
