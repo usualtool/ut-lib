@@ -145,7 +145,8 @@ class Cli{
                 $c.="<description>NULL</description>\r\n";
                 $c.="<installsql><![CDATA[0]]></installsql>\r\n";
                 $c.="<uninstallsql><![CDATA[0]]></uninstallsql>\r\n";
-                $c.="<code><![CDATA[?><?php echo'插件操作管理示例';?>]]></code>\r\n";
+                $c.="<style>1</style>\r\n";
+                $c.="<code><![CDATA[<?php echo'插件操作管理示例';?>]]></code>\r\n";
                 $c.="</hook>";
                 file_put_contents(APP_ROOT."/plugins/".$plugin."/usualtool.config",$c);
                 $i="插件类方法示例";
