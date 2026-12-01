@@ -388,6 +388,8 @@ class Inc{
      * @param string $params 传参
      * @return string
      */
+    public static $pluginGuardShown = false;
+    public static $pluginStyle = [];
     public static function Plugin($plugin,$action='index',...$params){
         if(!preg_match('/^[a-z0-9\-_]+$/i', $plugin)){
             return;
@@ -396,16 +398,63 @@ class Inc{
         if(!is_file($pluginFile)){
             return;
         }
+        if(($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest'){
+            include_once $pluginFile;
+            $className = ucfirst(str_replace(['-', '_'], '_', $plugin));
+            if(!class_exists($className)){
+                return;
+            }
+            $instance = new $className();
+            if(!method_exists($instance,$action)){
+                return;
+            }
+            call_user_func_array([$instance,$action],$params?:[$_POST]);
+            return;
+        }
+        if(!isset(self::$pluginStyle[$plugin])){
+            $configFile = APP_ROOT . "/plugins/{$plugin}/usualtool.config";
+            $cfg = is_file($configFile) ? file_get_contents($configFile) : "";
+            $cut = strpos($cfg,"<code>");
+            $head = ($cut!==false) ? substr($cfg,0,$cut) : $cfg;
+            $style = "0";
+            if(preg_match('/<style>\s*([01])\s*<\/style>/',$head,$m)){
+                $style = $m[1];
+            }
+            self::$pluginStyle[$plugin] = ($style === "1") ? true : false;
+        }
+        $bs5 = self::$pluginStyle[$plugin];
+        if($bs5 && !self::$pluginGuardShown){
+            self::$pluginGuardShown = true;
+            echo '<script>if(!document.querySelector(\'link[href*="bootstrap.ut-scope.min.css"]\')){document.write(\'<link rel="stylesheet" href="/assets/css/bootstrap.ut-scope.min.css">\');}if(!document.querySelector(\'script[src*="bootstrap.bundle.min.js"]\')&&typeof bootstrap==="undefined"){document.write(\'<script src="/assets/js/bootstrap.bundle.min.js"><\\/script>\');}if(typeof jQuery==="undefined"){document.write(\'<script src="/assets/js/jquery.min.js"><\\/script>\');}</script>' . "\n";
+        }
+        if(!$bs5){
+            include_once $pluginFile;
+            $className = ucfirst(str_replace(['-', '_'], '_', $plugin));
+            if(!class_exists($className)){
+                return;
+            }
+            $instance = new $className();
+            if(!method_exists($instance,$action)){
+                return;
+            }
+            call_user_func_array([$instance,$action],$params?:[$_POST]);
+            return;
+        }
+        ob_start();
         include_once $pluginFile;
         $className = ucfirst(str_replace(['-', '_'], '_', $plugin));
         if(!class_exists($className)){
+            ob_end_flush();
             return;
         }
         $instance = new $className();
         if(!method_exists($instance,$action)){
+            ob_end_flush();
             return;
         }
         call_user_func_array([$instance,$action],$params?:[$_POST]);
+        $pluginOutput = ob_get_clean();
+        echo '<div class="ut-plugin-content">' . $pluginOutput . '</div>';
     }
     /**
      * 判断配置文件的依赖是否安装
