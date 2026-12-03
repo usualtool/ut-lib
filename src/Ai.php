@@ -206,7 +206,7 @@ class Ai{
      * 取一轮回答
      * @param array $messages
      * @param string $model
-     * @param array $options 可选
+     * @param array $options 可选：tools、tool_choice 等，原样透传给上游
      * @return array
      */
     public static function Fetch($messages,$model,$options=array()){
@@ -569,6 +569,18 @@ class Ai{
                     "required"=>array("module","table"),
                     "additionalProperties"=>false
                 )
+            ),
+            array(
+                "name"=>"run_ut_cli",
+                "description"=>"执行 UT 框架自带的 php usualtool 命令。command 只传子命令参数，不要带 php usualtool 前缀（例如传 cache rebuild，不要传 php usualtool cache rebuild）。完整命令清单：help 命令帮助、key 验证UT令牌、version 框架版本号、print [param] 打印参数、task 执行任务、module [name] 创建模块、plugin [name] 创建插件、install module [name]-[1/2/3] 安装模块、install plugin [name]-[1/2/3] 安装插件、install template [name]-[1/2/3] [front/admin] 安装整站模板、install app [name]-[1/2/3] 安装小程序、install develop 安装可视包、cache rebuild 重建整站缓存、cache rebuild --mod=[xxx] 重建指定模块缓存、cache rebuild --dry 预演只编译、cache help 缓存帮助、ai [model] 配置AI模型、swoole [name] [host] [port] swoole协程、kafka [host] [topic] kafka命令、workerman [start/reload/stop/restart] [host] workerman命令、test [name] [1/2] 生成测试骨架。自然语言转命令规则：用户说「安装文章模块」就执行 install module article -1；「安装XX插件」就执行 install plugin 标识 -1；「安装整站模板XX」就执行 install template 标识 -1 front；「重建缓存」就执行 cache rebuild；「查看版本」就执行 version；「验证令牌」就执行 key。常见模块标识：文章=article、商品=goods、视频=video、会员=member、图集=atlas、留言板=guestbook、下载=download、单页=page。不确定标识时先执行 help 或调用 list_modules 确认，不要猜。ai 命令与 swoole/kafka/workerman 常驻服务不适合在工具中执行，工具会返回提示。",
+                "parameters"=>array(
+                    "type"=>"object",
+                    "properties"=>array(
+                        "command"=>array("type"=>"string","description"=>"UT 子命令参数，如 cache rebuild、version、key、install module article -1")
+                    ),
+                    "required"=>array("command"),
+                    "additionalProperties"=>false
+                )
             )
         ));
     }
@@ -707,11 +719,42 @@ class Ai{
         $total=is_array($res)?($res["querynum"]??count($list)):count($list);
         return json_encode(array("total"=>(int)$total,"list"=>$list),JSON_UNESCAPED_UNICODE);
     }
+    private static function ToolDo_run_ut_cli($args){
+        $cmd=trim(preg_replace('/\s+/',' ',(string)($args["command"]??"")));
+        $cmd=trim(preg_replace('/^php\s+(usualtool\s+)?/i','',$cmd));
+        $cmd=str_replace(array('"',"'",'`','$',';','<','>'),'',$cmd);
+        if($cmd===""){
+            return "命令不能为空，可执行 help 查看全部 UT 命令";
+        }
+        $head=strtolower((string)strtok($cmd," "));
+        if($head==="ai"){
+            return "ai 命令会进入交互式对话，无法在工具中执行，请直接在终端运行 php usualtool ai";
+        }
+        if(in_array($head,array("swoole","kafka","workerman"),true)){
+            return "命令 ".$head." 属于常驻服务，会一直运行不返回，请直接在终端执行";
+        }
+        $root=defined("UTF_ROOT") ? UTF_ROOT : dirname(__DIR__,4);
+        $entry=str_replace("\\","/",rtrim($root,"/\\"))."/usualtool";
+        if(!is_file($entry)){
+            return "未找到 UT 命令入口：".$entry;
+        }
+        $out=Cli::Execute('php "'.$entry.'" '.$cmd);
+        $out=is_string($out)?$out:"";
+        $out=preg_replace('/\e\[[0-9;]*[A-Za-z]/','',$out);
+        $out=trim($out);
+        if($out===""){
+            return "命令已执行但无输出：".$cmd;
+        }
+        if(strlen($out)>12000){
+            $out=substr($out,0,12000)."\n...（输出已截断）";
+        }
+        return "命令：".$cmd."\n".$out;
+    }
     public static function ToolExec($name,$args){
         $name=(string)$name;
         $args=is_array($args)?$args:array();
         $method="ToolDo_".$name;
-        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records"),true) || !method_exists(__CLASS__,$method)){
+        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","run_ut_cli"),true) || !method_exists(__CLASS__,$method)){
             return "未知工具：".$name;
         }
         try{
@@ -982,7 +1025,7 @@ class Ai{
     }
     /**
      * 一轮问答
-     * @param array $messages 上下文（含本次提问）
+     * @param array $messages 上下文
      * @param string $model
      * @param array $tokens token统计（按引用累加）
      * @param callable $echo 输出函数
