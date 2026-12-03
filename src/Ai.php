@@ -206,7 +206,7 @@ class Ai{
      * 取一轮回答
      * @param array $messages
      * @param string $model
-     * @param array $options 可选：tools、tool_choice 等，原样透传给上游
+     * @param array $options 可选
      * @return array
      */
     public static function Fetch($messages,$model,$options=array()){
@@ -261,13 +261,13 @@ class Ai{
         return $tools;
     }
     /**
-     * 工具调用 Agent 循环
+     * 工具调用 agent 循环
      * @param array $messages 初始上下文
      * @param array $tools
      * @param callable $handler
      * @param string $model
      * @param int $maxRounds 最大工具轮次
-     * @param callable|null $onEvent
+     * @param callable|null $onEvent 可选
      * @return array content、reasoning、usage、tool_calls（执行记录）、error、messages（完整上下文）
      */
     public static function ToolCall($messages,$tools,$handler,$model,$maxRounds=5,$onEvent=null){
