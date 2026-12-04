@@ -1,6 +1,8 @@
 <?php
 namespace usualtool\Lib;
+use usualtool\Lib\Data;
 use usualtool\Ai\Ai as UAi;
+use usualtool\Lib\HtmlFilter;
 /**
        * --------------------------------------------------------       
        *  |                  █   █ ▀▀█▀▀                    |           
@@ -21,23 +23,27 @@ class Ai{
     public static $pending="";
     public static $prompt=null;
     const IDENTITY="你是 UT 框架底层 AI 能力助手，可以管理基于 UT 开发的应用。当被问及身份、是谁、能做什么时，明确说明这一身份。调用工具前尽量少解释，直接执行；拿到所需结果后尽快给出最终回答，避免多余的反复调用。";
+    private static function TimeNote(){
+        return "今天的日期时间请以".date("Y-m-d H:i:s",time())."为准。";
+    }
     public static function Identity(){
-        return self::IDENTITY;
+        $config=self::RunConfig();
+        $prompt=(string)($config["system_prompt"]??"");
+        return ($prompt!==""?$prompt:self::IDENTITY).self::TimeNote();
     }
     public static function WithIdentity($messages){
         $messages=is_array($messages)?array_values($messages):array();
-        $identity=self::IDENTITY;
         foreach($messages as $i=>$m){
             if(is_array($m) && isset($m["role"]) && $m["role"]==="system"){
                 $content=(string)($m["content"]??"");
-                if(strpos($content,$identity)!==false){
+                if(strpos($content,"今天的日期时间请以")!==false){
                     return $messages;
                 }
-                $messages[$i]["content"]=$identity."\n\n".$content;
+                $messages[$i]["content"]=$content."\n\n".self::TimeNote();
                 return $messages;
             }
         }
-        array_unshift($messages,array("role"=>"system","content"=>$identity));
+        array_unshift($messages,array("role"=>"system","content"=>self::Identity()));
         return $messages;
     }
     public static function EnvFile(){
@@ -541,7 +547,7 @@ class Ai{
             ),
             array(
                 "name"=>"insert_record",
-                "description"=>"向指定模块的数据表插入一条记录。用于发布文章、添加商品、发布视频、留言等一切「新增内容」的需求。必须先调用 describe_module 了解表结构。data 为字段名到值的对象，只需给出用户明确要求或有明确含义的字段；id、addtime、lang 等会自动补全。写入成功后立即根据返回结果生成最终回答，不要再次调用任何工具确认或查询。",
+                "description"=>"向指定模块的数据表插入一条记录。用于发布文章、添加商品、发布视频、留言等一切「新增内容」的需求。必须先调用 describe_module 了解表结构。data 为字段名到值的对象，只需给出用户明确要求或有明确含义的字段；id、addtime、lang 等会自动补全。若用户要求配图/封面，必须先拟定标题，再以该标题调用 generate_image 生成图片，把返回的 URL 填入图片字段（如 indexpic），严禁编造或猜测图片地址；若生图失败则在最终回答中如实告知。写入成功后立即根据返回结果生成最终回答，不要再次调用任何工具确认或查询。",
                 "parameters"=>array(
                     "type"=>"object",
                     "properties"=>array(
@@ -550,6 +556,18 @@ class Ai{
                         "data"=>array("type"=>"object","description"=>"字段名到值的对象，字段名必须来自该表结构；值为字符串或数字")
                     ),
                     "required"=>array("module","table","data"),
+                    "additionalProperties"=>false
+                )
+            ),
+            array(
+                "name"=>"generate_image",
+                "description"=>"根据文字描述生成一张配图，返回可直接使用的图片 URL。当用户要求文章/商品/视频配图、封面、插图时使用。必须以本次内容的最终标题为依据生成画面描述（prompt），让画面与标题主题一致；拿到 URL 后填入写入数据的图片字段（如 indexpic）。",
+                "parameters"=>array(
+                    "type"=>"object",
+                    "properties"=>array(
+                        "prompt"=>array("type"=>"string","description"=>"画面描述，应包含主体、场景、风格、色调等要素，用中文撰写")
+                    ),
+                    "required"=>array("prompt"),
                     "additionalProperties"=>false
                 )
             ),
@@ -567,18 +585,6 @@ class Ai{
                         "limit"=>array("type"=>"integer","description"=>"返回条数，默认10，最多50")
                     ),
                     "required"=>array("module","table"),
-                    "additionalProperties"=>false
-                )
-            ),
-            array(
-                "name"=>"run_ut_cli",
-                "description"=>"执行 UT 框架自带的 php usualtool 命令。command 只传子命令参数，不要带 php usualtool 前缀（例如传 cache rebuild，不要传 php usualtool cache rebuild）。完整命令清单：help 命令帮助、key 验证UT令牌、version 框架版本号、print [param] 打印参数、task 执行任务、module [name] 创建模块、plugin [name] 创建插件、install module [name]-[1/2/3] 安装模块、install plugin [name]-[1/2/3] 安装插件、install template [name]-[1/2/3] [front/admin] 安装整站模板、install app [name]-[1/2/3] 安装小程序、install develop 安装可视包、cache rebuild 重建整站缓存、cache rebuild --mod=[xxx] 重建指定模块缓存、cache rebuild --dry 预演只编译、cache help 缓存帮助、ai [model] 配置AI模型、swoole [name] [host] [port] swoole协程、kafka [host] [topic] kafka命令、workerman [start/reload/stop/restart] [host] workerman命令、test [name] [1/2] 生成测试骨架。自然语言转命令规则：用户说「安装文章模块」就执行 install module article -1；「安装XX插件」就执行 install plugin 标识 -1；「安装整站模板XX」就执行 install template 标识 -1 front；「重建缓存」就执行 cache rebuild；「查看版本」就执行 version；「验证令牌」就执行 key。常见模块标识：文章=article、商品=goods、视频=video、会员=member、图集=atlas、留言板=guestbook、下载=download、单页=page。不确定标识时先执行 help 或调用 list_modules 确认，不要猜。ai 命令与 swoole/kafka/workerman 常驻服务不适合在工具中执行，工具会返回提示。",
-                "parameters"=>array(
-                    "type"=>"object",
-                    "properties"=>array(
-                        "command"=>array("type"=>"string","description"=>"UT 子命令参数，如 cache rebuild、version、key、install module article -1")
-                    ),
-                    "required"=>array("command"),
                     "additionalProperties"=>false
                 )
             )
@@ -719,42 +725,72 @@ class Ai{
         $total=is_array($res)?($res["querynum"]??count($list)):count($list);
         return json_encode(array("total"=>(int)$total,"list"=>$list),JSON_UNESCAPED_UNICODE);
     }
-    private static function ToolDo_run_ut_cli($args){
-        $cmd=trim(preg_replace('/\s+/',' ',(string)($args["command"]??"")));
-        $cmd=trim(preg_replace('/^php\s+(usualtool\s+)?/i','',$cmd));
-        $cmd=str_replace(array('"',"'",'`','$',';','<','>'),'',$cmd);
-        if($cmd===""){
-            return "命令不能为空，可执行 help 查看全部 UT 命令";
+    private static function SaveGeneratedImage($url,$b64){
+        $binary="";
+        if(trim((string)$b64)!==""){
+            $binary=base64_decode($b64);
+        }elseif(trim((string)$url)!==""){
+            $ch=curl_init($url);
+            curl_setopt_array($ch,array(
+                CURLOPT_RETURNTRANSFER=>true,
+                CURLOPT_FOLLOWLOCATION=>true,
+                CURLOPT_TIMEOUT=>120
+            ));
+            $binary=curl_exec($ch);
+            $code=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            if($binary===false || $code>=400){
+                $binary="";
+            }
         }
-        $head=strtolower((string)strtok($cmd," "));
-        if($head==="ai"){
-            return "ai 命令会进入交互式对话，无法在工具中执行，请直接在终端运行 php usualtool ai";
+        if($binary===""){
+            return "";
         }
-        if(in_array($head,array("swoole","kafka","workerman"),true)){
-            return "命令 ".$head." 属于常驻服务，会一直运行不返回，请直接在终端执行";
+        $info=@getimagesizefromstring($binary);
+        if(!is_array($info) || empty($info["mime"])){
+            return "";
         }
-        $root=defined("UTF_ROOT") ? UTF_ROOT : dirname(__DIR__,4);
-        $entry=str_replace("\\","/",rtrim($root,"/\\"))."/usualtool";
-        if(!is_file($entry)){
-            return "未找到 UT 命令入口：".$entry;
+        $map=array("image/jpeg"=>"jpg","image/png"=>"png","image/webp"=>"webp","image/gif"=>"gif");
+        $ext=$map[$info["mime"]]??"png";
+        $sub="ai/".date("Ym")."/";
+        $dir=OPEN_ROOT."/assets/upload/".$sub;
+        if(!is_dir($dir) && !@mkdir($dir,0755,true)){
+            return "";
         }
-        $out=Cli::Execute('php "'.$entry.'" '.$cmd);
-        $out=is_string($out)?$out:"";
-        $out=preg_replace('/\e\[[0-9;]*[A-Za-z]/','',$out);
-        $out=trim($out);
-        if($out===""){
-            return "命令已执行但无输出：".$cmd;
+        $name=date("YmdHis")."_".substr(md5($binary.microtime(true)),0,8).".".$ext;
+        if(@file_put_contents($dir.$name,$binary)===false){
+            return "";
         }
-        if(strlen($out)>12000){
-            $out=substr($out,0,12000)."\n...（输出已截断）";
+        $cfg=Inc::GetConfig();
+        $appurl=rtrim((string)($cfg["APPURL"]??""),"/");
+        return $appurl."/assets/upload/".$sub.$name;
+    }
+    private static function ToolDo_generate_image($args){
+        $prompt=trim((string)($args["prompt"]??""));
+        if($prompt===""){
+            return "生图失败：缺少 prompt";
         }
-        return "命令：".$cmd."\n".$out;
+        $result=self::Image($prompt);
+        if(!empty($result["error"])){
+            return "生图失败：".$result["error"];
+        }
+        $url=(string)($result["url"]??"");
+        $b64=(string)($result["b64_json"]??"");
+        if($url==="" && $b64===""){
+            return "生图失败：上游未返回图片数据";
+        }
+        $local=self::SaveGeneratedImage($url,$b64);
+        $final=$local!==""?$local:$url;
+        if($final===""){
+            return "生图失败：图片保存失败且上游未返回 URL";
+        }
+        return "生图成功：图片URL=".$final."，请将其填入图片字段（如 indexpic），不要改写该 URL";
     }
     public static function ToolExec($name,$args){
         $name=(string)$name;
         $args=is_array($args)?$args:array();
         $method="ToolDo_".$name;
-        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","run_ut_cli"),true) || !method_exists(__CLASS__,$method)){
+        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","generate_image"),true) || !method_exists(__CLASS__,$method)){
             return "未知工具：".$name;
         }
         try{
@@ -1025,7 +1061,7 @@ class Ai{
     }
     /**
      * 一轮问答
-     * @param array $messages 上下文
+     * @param array $messages 上下文（含本次提问）
      * @param string $model
      * @param array $tokens token统计（按引用累加）
      * @param callable $echo 输出函数
@@ -1035,6 +1071,8 @@ class Ai{
         $ctx=is_array($messages)?array_values($messages):array();
         $tools=self::ToolDefs();
         $reply="";
+        $lastContent="";
+        $toolLog=array();
         for($round=1;$round<=(int)$maxRounds;$round++){
             $roundContent="";
             $roundToolCalls=array();
@@ -1069,6 +1107,7 @@ class Ai{
                 array("tools"=>$tools,"tool_choice"=>"auto")
             );
             if($failed){break;}
+            if($roundContent!==""){$lastContent=$roundContent;}
             if(empty($roundToolCalls)){
                 $reply=$roundContent;
                 break;
@@ -1083,7 +1122,18 @@ class Ai{
                 $args=is_array($args)?$args:array();
                 $result=self::ToolExec($name,$args);
                 if(!is_string($result)){$result=json_encode($result,JSON_UNESCAPED_UNICODE);}
+                $toolLog[]=array("name"=>$name,"result"=>(string)$result);
                 $ctx[]=array("role"=>"tool","tool_call_id"=>$id,"content"=>$result);
+            }
+        }
+        if($reply===""){
+            if($lastContent!==""){
+                $reply=$lastContent;
+            }elseif(!empty($toolLog)){
+                $last=end($toolLog);
+                $reply="已执行 ".$last["name"]."：".$last["result"];
+            }else{
+                $reply="已达到最大工具轮次，未得到最终回答。";
             }
         }
         return $reply;
@@ -1093,18 +1143,21 @@ class Ai{
         $hinted=false;
         $carry="";
         $fence=false;
-        $echo("AI> ");
+        $printed=false;
+        $echo("\r\nAI> ");
+        $qtime=date("Y-m-d H:i:s");
         $reply=self::ToolStream(
             $messages,
             $model,
-            function($event,$payload)use($echo,&$hinted,&$carry,&$fence){
+            function($event,$payload)use($echo,&$hinted,&$carry,&$fence,&$printed){
                 if($event==="round_start"){
                     if(!$hinted){
                         $echo("\033[90m思考中...\033[0m");
                         $hinted=true;
                     }
                 }elseif($event==="content"){
-                    if($hinted){$echo("\033[2K\r");$hinted=false;}
+                    if($hinted){$echo("\033[2K\rAI> ");$hinted=false;}
+                    if((string)$payload!==""){$printed=true;}
                     $carry.=(string)$payload;
                     $pos=strrpos($carry,"\n");
                     if($pos!==false){
@@ -1119,25 +1172,73 @@ class Ai{
                     $echo((string)$payload);
                 }
             },
-            5,
+            8,
             $tokens
         );
         if($carry!==""){
             $echo(self::MdTty($carry,$fence));
             $carry="";
         }
-        if($hinted){$echo("\033[2K\r");}
+        if(!$printed && $reply!==""){
+            if($hinted){$echo("\033[2K\rAI> ");$hinted=false;}
+            $fence=false;
+            $echo(self::MdTty($reply,$fence));
+        }
+        $tail=self::MdTableFlush();
+        if($tail!==""){$echo($tail);}
+        if($hinted){$echo("\033[2K\rAI> ");}
         self::FlushTty();
         $echo("\r\n");
+        self::SaveChat($messages,$reply,$qtime);
         return $reply!==""?$reply:"";
     }
+    private static function SaveChat($messages,$reply,$qtime){
+        try{
+            if(!Data::ModTable("cms_ai_chat")){return;}
+            $question="";
+            if(is_array($messages)){
+                for($i=count($messages)-1;$i>=0;$i--){
+                    if(isset($messages[$i]["role"]) && $messages[$i]["role"]==="user"){
+                        $question=(string)($messages[$i]["content"]??"");
+                        break;
+                    }
+                }
+            }
+            if($question==="" && $reply===""){return;}
+            Data::InsertData("cms_ai_chat",array(
+                "question"=>"?","answer"=>"?","qtime"=>"?","atime"=>"?",
+            ),array(
+                $question,(string)$reply,$qtime,date("Y-m-d H:i:s"),
+            ));
+        }catch(\Throwable $e){
+            error_log("[UT-AI-CHAT] ".$e->getMessage());
+        }
+    }
+    private static $tablePending=array();
     public static function MdTty($text,&$fence){
         $fence=(bool)$fence;
         $lines=preg_split('/\r\n|\r|\n/',(string)$text);
         $total=count($lines);
         $out="";
+        $prevBlank=false;
         foreach($lines as $i=>$line){
             $nl=($i<$total-1)?"\n":"";
+            $trailing=($i===$total-1 && $line==="");
+            $tableRow=!$fence && (substr_count($line,"|")>=2 || preg_match('/^\s*\|.*\|\s*$/',$line));
+            if(!$tableRow && !$trailing && !empty(self::$tablePending)){
+                $out.=self::MdTableRender(self::$tablePending);
+                self::$tablePending=array();
+            }
+            if(!$fence && trim($line)===""){
+                if($nl!=="" && !$prevBlank){$out.="\n";$prevBlank=true;}
+                continue;
+            }
+            if($trailing){continue;}
+            $prevBlank=false;
+            if($tableRow){
+                self::$tablePending[]=$line;
+                continue;
+            }
             if(preg_match('/^\s*```/',$line)){
                 $fence=!$fence;
                 $out.="\033[90m".str_repeat("─",28)."\033[0m".$nl;
@@ -1169,6 +1270,58 @@ class Ai{
             }
             $out.=self::MdInline($line).$nl;
         }
+        return $out;
+    }
+    private static function MdTableRender($rows){
+        $parsed=array();
+        foreach($rows as $row){
+            $cells=preg_split('/\s*\|\s*/',trim($row));
+            if(count($cells)>0 && $cells[0]===""){array_shift($cells);}
+            if(count($cells)>0 && end($cells)===""){array_pop($cells);}
+            $allSep=true;
+            foreach($cells as $c){
+                if(preg_match('/^\s*:?-{2,}:?\s*$/',$c)!==1){$allSep=false;break;}
+            }
+            if($allSep && count($cells)>0){continue;}
+            $parsed[]=$cells;
+        }
+        if(empty($parsed)){return "";}
+        $cols=0;
+        foreach($parsed as $cells){$cols=max($cols,count($cells));}
+        $widths=array_fill(0,$cols,0);
+        foreach($parsed as $cells){
+            foreach($cells as $j=>$cell){
+                $w=function_exists("mb_strwidth")?mb_strwidth(self::MdPlain($cell),"UTF-8"):strlen(self::MdPlain($cell));
+                if($w>$widths[$j]){$widths[$j]=$w;}
+            }
+        }
+        $out="";
+        $bar="\033[90m│\033[0m";
+        foreach($parsed as $ri=>$cells){
+            $parts=array();
+            for($j=0;$j<$cols;$j++){
+                $cell=isset($cells[$j])?$cells[$j]:"";
+                $text=$ri===0?"\033[1m".self::MdInline($cell)."\033[0m":self::MdInline($cell);
+                $plain=self::MdPlain($cell);
+                $w=function_exists("mb_strwidth")?mb_strwidth($plain,"UTF-8"):strlen($plain);
+                $parts[]=" ".$text.str_repeat(" ",max(0,$widths[$j]-$w)+1);
+            }
+            $out.=$bar.implode($bar,$parts).$bar."\n";
+            if($ri===0){
+                $seps=array();
+                for($j=0;$j<$cols;$j++){$seps[]=str_repeat("─",$widths[$j]+2);}
+                $out.="\033[90m├".implode("┼",$seps)."┤\033[0m\n";
+            }
+        }
+        return $out;
+    }
+    private static function MdPlain($s){
+        return preg_replace('/\033\[[0-9;]*m/','',(string)$s);
+    }
+    public static function MdTableFlush(){
+        if(empty(self::$tablePending)){return "";}
+        $out=self::MdTableRender(self::$tablePending);
+        self::$tablePending=array();
         return $out;
     }
     private static function MdInline($s){

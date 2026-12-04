@@ -914,8 +914,9 @@ class Cli{
         $echo("UT-AI对话已开启，当前模型：".$model."，输出编码：".Ai::$tty."\r\n");
         $echo("直接输入内容提问；/new 清空上下文，/model 查看或临时切换模型，/enc 切换输出编码，/help 查看命令，exit 退出\r\n");
         while(true){
-            $echo("\r\n你> ");
+            $echo("\r\n\033[94m你> ");
             $line=fgets(STDIN);
+            $echo("\033[0m");
             if($line===false){
                 $echo("\r\n");
                 break;
