@@ -21,6 +21,7 @@ use usualtool\Lib\HtmlFilter;
 class Ai{
     public static $tty="UTF-8";
     public static $pending="";
+    public static $toolUsed=false;
     public static $prompt=null;
     const IDENTITY="你是 UT 框架底层 AI 能力助手，可以管理基于 UT 开发的应用。当被问及身份、是谁、能做什么时，明确说明这一身份。调用工具前尽量少解释，直接执行；拿到所需结果后尽快给出最终回答，避免多余的反复调用。";
     private static function TimeNote(){
@@ -572,6 +573,49 @@ class Ai{
                 )
             ),
             array(
+                "name"=>"video_templates",
+                "description"=>"列出 ut-video 视频引擎的可用模板及每个模板的 props 契约（字段、类型、长度、数量限制）。模板 title/description 会标明横屏或竖屏及分辨率。当用户要求制作视频时，必须先调用本工具获取模板与契约，按用户对画幅（横屏/竖屏）、时长和内容形态选择最合适的模板，再按契约拟定 props 调用 create_video。若返回未安装提示，则告知用户服务器尚未安装视频引擎。",
+                "parameters"=>array(
+                    "type"=>"object",
+                    "properties"=>new \stdClass(),
+                    "additionalProperties"=>false
+                )
+            ),
+            array(
+                "name"=>"create_video",
+                "description"=>"用 ut-video 引擎渲染短视频。必须先用 video_templates 获取模板契约，结合用户画幅（横屏/竖屏）、时长和内容形态选择模板；不得编造契约以外的字段。创建成功返回任务ID，渲染需数分钟，不要在本次对话中反复查询，告知用户稍后可用 video_status 查询即可。若引擎未安装，如实告知用户需要先安装视频引擎。",
+                "parameters"=>array(
+                    "type"=>"object",
+                    "properties"=>array(
+                        "template"=>array("type"=>"string","description"=>"模板名，必须是 video_templates 返回的模板名"),
+                        "props"=>array("type"=>"object","description"=>"模板 props 对象，字段和取值必须严格遵守对应模板 schema 的约束")
+                    ),
+                    "required"=>array("template","props"),
+                    "additionalProperties"=>false
+                )
+            ),
+            array(
+                "name"=>"video_status",
+                "description"=>"查询 ut-video 渲染任务的状态。state 取值 queued/generating/rendering/encoding/done/error；done 时 file 为成片文件的绝对路径，error 时 message 为失败原因。",
+                "parameters"=>array(
+                    "type"=>"object",
+                    "properties"=>array(
+                        "id"=>array("type"=>"string","description"=>"create_video 返回的任务ID")
+                    ),
+                    "required"=>array("id"),
+                    "additionalProperties"=>false
+                )
+            ),
+            array(
+                "name"=>"video_unlock",
+                "description"=>"强制释放 ut-video 渲染引擎的残留全局锁。仅当渲染任务长时间停留在 queued、且没有正在渲染的进程时使用；不要在渲染正常进行时调用。",
+                "parameters"=>array(
+                    "type"=>"object",
+                    "properties"=>new \stdClass(),
+                    "additionalProperties"=>false
+                )
+            ),
+            array(
                 "name"=>"query_records",
                 "description"=>"查询指定模块数据表的内容。用于查询已有文章/商品、查分类ID、核对数据是否已存在等。必须先调用 describe_module 了解表结构。",
                 "parameters"=>array(
@@ -786,16 +830,94 @@ class Ai{
         }
         return "生图成功：图片URL=".$final."，请将其填入图片字段（如 indexpic），不要改写该 URL";
     }
+    private static function ToolDo_video_templates($args){
+        if(!class_exists("\\UsualTool\\Video\\Video")){
+            return "ut-video 引擎未安装：请在服务器执行 composer require usualtool/ut-video，安装后即可制作视频";
+        }
+        $list=\UsualTool\Video\Video::templates();
+        if(empty($list)){
+            return "ut-video 已安装但没有可用模板";
+        }
+        foreach($list as $i=>$t){
+            $schemaFile=\UsualTool\Video\Video::engineDir().DIRECTORY_SEPARATOR."templates".DIRECTORY_SEPARATOR.$t["name"].DIRECTORY_SEPARATOR."schema.json";
+            if(is_file($schemaFile)){
+                $list[$i]["schema"]=json_decode((string)file_get_contents($schemaFile),true);
+            }
+        }
+        return json_encode($list,JSON_UNESCAPED_UNICODE);
+    }
+    private static function ToolDo_create_video($args){
+        if(!class_exists("\\UsualTool\\Video\\Video")){
+            return "ut-video 引擎未安装：请先安装 usualtool/ut-video 依赖，再制作视频";
+        }
+        if(!\UsualTool\Video\Video::installed()){
+            return "ut-video 引擎未就绪：请运行 php vendor/usualtool/ut-video/install-engine.php 完成引擎安装";
+        }
+        $template=trim((string)($args["template"]??""));
+        $props=isset($args["props"])&&is_array($args["props"])?$args["props"]:array();
+        if($template===""||empty($props)){
+            return "参数不全：template 与 props 必填，props 结构请先用 video_templates 查看模板契约";
+        }
+        try{
+            $id=\UsualTool\Video\Video::render($template,$props);
+        }catch(\Throwable $e){
+            return "视频任务创建失败：".$e->getMessage();
+        }
+        $jobDir=\UsualTool\Video\Video::jobsDir().DIRECTORY_SEPARATOR.$id;
+        $script=\UsualTool\Video\Video::notifyScript();
+        $now=date("Y-m-d H:i:s");
+        Data::InsertData("cms_ai_chat",array("lb"=>"?","uid"=>"?","question"=>"?","answer"=>"?","qtime"=>"?","atime"=>"?"),array(1,0,"视频任务(".$template.")","视频生成中，任务ID：".$id,$now,$now));
+        if(DIRECTORY_SEPARATOR==="\\"){
+            pclose(popen("start /B cmd /c \"\"".PHP_BINARY."\" \"".$script."\" \"".$jobDir."\" > nul 2>&1\"","r"));
+        }else{
+            exec("nohup ".escapeshellarg(PHP_BINARY)." ".escapeshellarg($script)." ".escapeshellarg($jobDir)." >/dev/null 2>&1 &");
+        }
+        return "视频任务已创建：任务ID=".$id."。请直接回复用户：视频生成中，任务ID：".$id."。渲染完成后系统会自动补写视频地址记录，无需再次调用工具查询";
+    }
+    private static function VideoPublicUrl($id){
+        $cfg=Inc::GetConfig();
+        $appurl=rtrim((string)($cfg["APPURL"]??""),"/");
+        return $appurl."/assets/upload/ai/".preg_replace('/[^0-9a-z\-]/i','',(string)$id).".mp4";
+    }
+    private static function ToolDo_video_status($args){
+        if(!class_exists("\\UsualTool\\Video\\Video")){
+            return "ut-video 引擎未安装";
+        }
+        $id=trim((string)($args["id"]??""));
+        if($id===""){
+            return "缺少任务ID";
+        }
+        $data=\UsualTool\Video\Video::status($id);
+        $public=OPEN_ROOT."/assets/upload/ai/".preg_replace('/[^0-9a-z\-]/i','',(string)$id).".mp4";
+        if(is_file($public)){
+            $data["url"]=self::VideoPublicUrl($id);
+        }
+        return json_encode($data,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+    }
+    private static function ToolDo_video_unlock($args){
+        if(!class_exists("\\UsualTool\\Video\\Video")){
+            return "ut-video 引擎未安装";
+        }
+        if(!\UsualTool\Video\Video::unlock()){
+            return "锁释放失败：可能有渲染进程仍在运行";
+        }
+        return "已释放 ut-video 渲染锁";
+    }
     public static function ToolExec($name,$args){
         $name=(string)$name;
         $args=is_array($args)?$args:array();
         $method="ToolDo_".$name;
-        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","generate_image"),true) || !method_exists(__CLASS__,$method)){
+        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","generate_image","video_templates","create_video","video_status","video_unlock"),true) || !method_exists(__CLASS__,$method)){
             return "未知工具：".$name;
         }
         try{
-            return call_user_func(array(__CLASS__,$method),$args);
+            $result=call_user_func(array(__CLASS__,$method),$args);
+            self::$toolUsed=true;
+            self::RestoreTty();
+            return $result;
         }catch(\Throwable $e){
+            self::$toolUsed=true;
+            self::RestoreTty();
             return "工具执行出错：".$e->getMessage();
         }
     }
@@ -926,6 +1048,7 @@ class Ai{
     public static function Tty(){
         self::$tty=self::TtyEncoding();
         self::$pending="";
+        self::$toolUsed=false;
         if(stripos(PHP_OS,"WIN")===0 && self::$tty==="GBK" && function_exists("shell_exec")){
             @shell_exec("chcp 936 >nul 2>&1");
         }
@@ -966,6 +1089,11 @@ class Ai{
         };
         return array($fix,$echo);
     }
+    public static function RestoreTty(){
+        if(stripos(PHP_OS,"WIN")===0 && self::$tty==="GBK" && function_exists("shell_exec")){
+            @shell_exec("chcp 936 >nul 2>&1");
+        }
+    }
     /**
      * 内置命令
      * @param string $line 用户输入原文
@@ -981,6 +1109,7 @@ class Ai{
         if($lower==="/help"){
             $echo("/new 清空上下文  /model [名称] 查看或临时切换模型  /enc [编码] 查看或切换输出编码\r\n");
             $echo("/system [文本] 查看或临时设置提示词  /usage 查看token用量  /exit 退出\r\n");
+            $echo("/tool 工具名 [JSON参数] 直接调用工具，绕过模型识别\r\n");
             $echo("永久更换默认模型：退出后执行 php usualtool ai 模型名\r\n");
             $echo("永久设置提示词：在 .env 中配置 SYSTEM_PROMPT\r\n");
             return true;
@@ -1055,6 +1184,29 @@ class Ai{
                 $echo("本会话提示词已设置（仅本次会话生效）：\r\n");
                 $show($arg);
             }
+            return true;
+        }
+        if($lower==="/tool" || strpos($lower,"/tool ")===0){
+            $rest=trim(substr($line,5));
+            if($rest==="" || strtolower($rest)==="help"){
+                $echo("用法：/tool 工具名 [JSON参数]\r\n");
+                $echo("可用工具：list_modules、describe_module、insert_record、query_records、generate_image、video_templates、create_video、video_status、video_unlock\r\n");
+                $echo("示例：/tool video_templates\r\n");
+                $echo("示例：/tool create_video {\"template\":\"vertical-cards\",\"props\":{...}}\r\n");
+                return true;
+            }
+            $parts=preg_split('/\s+/',$rest,2);
+            $name=strtolower(trim($parts[0]));
+            $args=array();
+            if(isset($parts[1]) && trim($parts[1])!==""){
+                $decoded=json_decode(trim($parts[1]),true);
+                if(!is_array($decoded)){
+                    $echo("JSON参数格式错误：".json_last_error_msg()."\r\n");
+                    return true;
+                }
+                $args=$decoded;
+            }
+            $echo(self::ToolExec($name,$args)."\r\n");
             return true;
         }
         return false;
@@ -1156,6 +1308,7 @@ class Ai{
                         $hinted=true;
                     }
                 }elseif($event==="content"){
+                    if(self::$toolUsed){self::RestoreTty();self::$toolUsed=false;}
                     if($hinted){$echo("\033[2K\rAI> ");$hinted=false;}
                     if((string)$payload!==""){$printed=true;}
                     $carry.=(string)$payload;
@@ -1180,6 +1333,7 @@ class Ai{
             $carry="";
         }
         if(!$printed && $reply!==""){
+            if(self::$toolUsed){self::RestoreTty();self::$toolUsed=false;}
             if($hinted){$echo("\033[2K\rAI> ");$hinted=false;}
             $fence=false;
             $echo(self::MdTty($reply,$fence));
