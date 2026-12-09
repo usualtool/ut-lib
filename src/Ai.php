@@ -23,6 +23,7 @@ class Ai{
     public static $pending="";
     public static $toolUsed=false;
     public static $prompt=null;
+    public static $chatCode="";
     const IDENTITY="你是 UT 框架底层 AI 能力助手，可以管理基于 UT 开发的应用。当被问及身份、是谁、能做什么时，明确说明这一身份。调用工具前尽量少解释，直接执行；拿到所需结果后尽快给出最终回答，避免多余的反复调用。";
     private static function TimeNote(){
         return "今天的日期时间请以".date("Y-m-d H:i:s",time())."为准。";
@@ -96,7 +97,6 @@ class Ai{
             "index_model"=>$env["INDEX_MODEL"]??"",
             "system_prompt"=>$env["SYSTEM_PROMPT"]??"",
             "enable_thinking"=>!empty($env["ENABLE_THINKING"]),
-            "knowledge_enabled"=>!empty($env["KNOWLEDGE_ENABLED"]),
             "knowledge_base_url"=>$env["KNOWLEDGE_BASE_URL"]??"",
             "knowledge_api_key"=>$env["KNOWLEDGE_API_KEY"]??"",
             "knowledge_base_ids"=>isset($env["KNOWLEDGE_BASE_IDS"])?array_values(array_filter(array_map("trim",explode(",",$env["KNOWLEDGE_BASE_IDS"])),'strlen')):array(),
@@ -187,9 +187,6 @@ class Ai{
      */
     public static function EnvMissing($env){
         $need=array("UPSTREAM_BASE_URL","UPSTREAM_API_KEY","INDEX_MODEL","ALLOWED_MODELS");
-        if(!empty($env["KNOWLEDGE_ENABLED"])){
-            $need=array_merge($need,array("KNOWLEDGE_BASE_URL","KNOWLEDGE_API_KEY","KNOWLEDGE_BASE_IDS","KNOWLEDGE_MODEL"));
-        }
         $missing=array();
         foreach($need as $key){
             if(!isset($env[$key]) || trim($env[$key])===""){
@@ -1359,10 +1356,13 @@ class Ai{
                 }
             }
             if($question==="" && $reply===""){return;}
+            if(self::$chatCode===""){
+                self::$chatCode=substr(md5(uniqid("",true)),0,20);
+            }
             Data::InsertData("cms_ai_chat",array(
-                "question"=>"?","answer"=>"?","qtime"=>"?","atime"=>"?",
+                "code"=>"?","question"=>"?","answer"=>"?","qtime"=>"?","atime"=>"?",
             ),array(
-                $question,(string)$reply,$qtime,date("Y-m-d H:i:s"),
+                self::$chatCode,$question,(string)$reply,$qtime,date("Y-m-d H:i:s"),
             ));
         }catch(\Throwable $e){
             error_log("[UT-AI-CHAT] ".$e->getMessage());
