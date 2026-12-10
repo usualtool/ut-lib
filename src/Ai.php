@@ -274,7 +274,7 @@ class Ai{
      * @param callable|null $onEvent 可选
      * @return array content、reasoning、usage、tool_calls（执行记录）、error、messages（完整上下文）
      */
-    public static function ToolCall($messages,$tools,$handler,$model,$maxRounds=5,$onEvent=null){
+    public static function ToolCall($messages,$tools,$handler,$model,$maxRounds=10,$onEvent=null){
         $ctx=array_values($messages);
         $calls=array();
         $usage=array();
@@ -545,7 +545,7 @@ class Ai{
             ),
             array(
                 "name"=>"insert_record",
-                "description"=>"向指定模块的数据表插入一条记录。用于发布文章、添加商品、发布视频、留言等一切「新增内容」的需求。必须先调用 describe_module 了解表结构。data 为字段名到值的对象，只需给出用户明确要求或有明确含义的字段；id、addtime、lang 等会自动补全。若用户要求配图/封面，必须先拟定标题，再以该标题调用 generate_image 生成图片，把返回的 URL 填入图片字段（如 indexpic），严禁编造或猜测图片地址；若生图失败则在最终回答中如实告知。写入成功后立即根据返回结果生成最终回答，不要再次调用任何工具确认或查询。",
+                "description"=>"向指定模块的数据表插入一条记录。用于发布文章、添加商品、发布视频、留言等一切「新增内容」的需求。必须先调用 describe_module 了解表结构。data 为字段名到值的对象，只需给出用户明确要求或有明确含义的字段；id、addtime、lang 等会自动补全。若用户要求配图/封面，必须先拟定标题，再以该标题调用 generate_image 生成图片，把返回的 URL 填入图片字段（如 indexpic）；若用户要求的是图文/插图（图片插入文章正文内），则把返回的 URL 以 <img src=\"图片URL\"> 形式插入正文字段的合适位置，而不是填入图片字段；严禁编造或猜测图片地址；若生图失败则在最终回答中如实告知。写入成功后立即根据返回结果生成最终回答，不要再次调用任何工具确认或查询。",
                 "parameters"=>array(
                     "type"=>"object",
                     "properties"=>array(
@@ -559,7 +559,7 @@ class Ai{
             ),
             array(
                 "name"=>"generate_image",
-                "description"=>"根据文字描述生成一张配图，返回可直接使用的图片 URL。当用户要求文章/商品/视频配图、封面、插图时使用。必须以本次内容的最终标题为依据生成画面描述（prompt），让画面与标题主题一致；拿到 URL 后填入写入数据的图片字段（如 indexpic）。",
+                "description"=>"根据文字描述生成一张配图，返回可直接使用的图片 URL。当用户要求文章/商品/视频配图、封面、图文、插图时使用。必须以本次内容的最终标题为依据生成画面描述（prompt），让画面与标题主题一致；拿到 URL 后填入写入数据的图片字段（如 indexpic）；若用户要求的是图文/插图（图片插入正文内），则将 URL 以 <img src=\"图片URL\"> 形式插入正文字段的合适位置。",
                 "parameters"=>array(
                     "type"=>"object",
                     "properties"=>array(
@@ -1216,12 +1216,14 @@ class Ai{
      * @param callable $echo 输出函数
      * @return string
      */
-    public static function ToolStream($messages,$model,$onEvent,$maxRounds=5,&$tokens=null){
+    public static function ToolStream($messages,$model,$onEvent,$maxRounds=10,&$tokens=null){
         $ctx=is_array($messages)?array_values($messages):array();
         $tools=self::ToolDefs();
         $reply="";
         $lastContent="";
         $toolLog=array();
+        $lastError="";
+        $failedCount=0;
         for($round=1;$round<=(int)$maxRounds;$round++){
             $roundContent="";
             $roundToolCalls=array();
@@ -1231,7 +1233,7 @@ class Ai{
             self::Stream(
                 $ctx,
                 $model,
-                function($type,$text,$usage)use(&$roundContent,&$roundToolCalls,&$failed,&$thinking,&$tokens,$onEvent){
+                function($type,$text,$usage)use(&$roundContent,&$roundToolCalls,&$failed,&$thinking,&$tokens,&$lastError,$onEvent){
                     if($type==="content"){
                         $roundContent.=(string)$text;
                         if(is_callable($onEvent)){$onEvent("content",(string)$text);}
@@ -1242,6 +1244,7 @@ class Ai{
                         }
                     }elseif($type==="error"){
                         $failed=true;
+                        $lastError=(string)$text;
                         if(is_callable($onEvent)){$onEvent("error",(string)$text);}
                     }elseif($type==="tool_calls"){
                         $decoded=json_decode((string)$text,true);
@@ -1255,11 +1258,22 @@ class Ai{
                 },
                 array("tools"=>$tools,"tool_choice"=>"auto")
             );
-            if($failed){break;}
-            if($roundContent!==""){$lastContent=$roundContent;}
-            if(empty($roundToolCalls)){
-                $reply=$roundContent;
+            if($failed){
+                // 流式调用失败：自动重试一次，仍失败则终止并携带真实报错
+                $failedCount++;
+                if($failedCount<2 && $round<(int)$maxRounds){continue;}
                 break;
+            }
+            $failedCount=0;
+            if(trim($roundContent)!==""){$lastContent=$roundContent;}
+            if(empty($roundToolCalls)){
+                // 上游偶发只流出空白字符（如 "\n"）即结束，视为无效回答：继续下一轮或走兜底
+                if(trim($roundContent)!==""){
+                    $reply=$roundContent;
+                    break;
+                }
+                if($round>=(int)$maxRounds){break;}
+                continue;
             }
             if(is_callable($onEvent)){$onEvent("busy","");}
             $ctx[]=array("role"=>"assistant","content"=>$roundContent,"tool_calls"=>$roundToolCalls);
@@ -1275,12 +1289,14 @@ class Ai{
                 $ctx[]=array("role"=>"tool","tool_call_id"=>$id,"content"=>$result);
             }
         }
-        if($reply===""){
-            if($lastContent!==""){
+        if($reply==="" || trim($reply)===""){
+            if(trim($lastContent)!==""){
                 $reply=$lastContent;
             }elseif(!empty($toolLog)){
                 $last=end($toolLog);
                 $reply="已执行 ".$last["name"]."：".$last["result"];
+            }elseif($lastError!==""){
+                $reply="调用失败：".$lastError;
             }else{
                 $reply="已达到最大工具轮次，未得到最终回答。";
             }
@@ -1322,7 +1338,7 @@ class Ai{
                     $echo((string)$payload);
                 }
             },
-            8,
+            10,
             $tokens
         );
         if($carry!==""){
