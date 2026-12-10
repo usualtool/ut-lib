@@ -108,7 +108,12 @@ class Ai{
             "image_base_url"=>$env["IMAGE_BASE_URL"]??"",
             "image_api_key"=>$env["IMAGE_API_KEY"]??"",
             "image_model"=>$env["IMAGE_MODEL"]??"",
-            "image_size"=>$env["IMAGE_SIZE"]??""
+            "image_size"=>$env["IMAGE_SIZE"]??"",
+            "tts_base_url"=>$env["TTS_BASE_URL"]??"",
+            "tts_api_key"=>$env["TTS_API_KEY"]??"",
+            "tts_model"=>$env["TTS_MODEL"]??"",
+            "tts_voice"=>$env["TTS_VOICE"]??"",
+            "tts_voices"=>$env["TTS_VOICES"]??""
         );
     }
     /**
@@ -571,7 +576,7 @@ class Ai{
             ),
             array(
                 "name"=>"video_templates",
-                "description"=>"列出 ut-video 视频引擎的可用模板及每个模板的 props 契约（字段、类型、长度、数量限制）。模板 title/description 会标明横屏或竖屏及分辨率。当用户要求制作视频时，必须先调用本工具获取模板与契约，按用户对画幅（横屏/竖屏）、时长和内容形态选择最合适的模板，再按契约拟定 props 调用 create_video。若返回未安装提示，则告知用户服务器尚未安装视频引擎。",
+                "description"=>"列出 ut-video 视频引擎的可用模板及每个模板的 props 契约（字段、类型、长度、数量限制）和 narrationKeys（配音分段 key）。模板 title/description 会标明横屏或竖屏及分辨率。当用户要求制作视频时，必须先调用本工具获取模板与契约，按用户对画幅（横屏/竖屏）、时长和内容形态选择最合适的模板，再按契约拟定 props 调用 create_video；narration 为默认必带（除非用户明确说不要配音）。若返回未安装提示，则告知用户服务器尚未安装视频引擎。",
                 "parameters"=>array(
                     "type"=>"object",
                     "properties"=>new \stdClass(),
@@ -580,7 +585,7 @@ class Ai{
             ),
             array(
                 "name"=>"create_video",
-                "description"=>"用 ut-video 引擎渲染短视频。必须先用 video_templates 获取模板契约，结合用户画幅（横屏/竖屏）、时长和内容形态选择模板；不得编造契约以外的字段。创建成功返回任务ID，渲染需数分钟，不要在本次对话中反复查询，告知用户稍后可用 video_status 查询即可。若引擎未安装，如实告知用户需要先安装视频引擎。",
+                "description"=>"用 ut-video 引擎渲染短视频。必须先用 video_templates 获取模板契约，结合用户画幅（横屏/竖屏）、时长和内容形态选择模板；不得编造契约以外的字段。默认必须带配音：按模板的 narrationKeys 拟好 narration（voice 用中文关键词如 男声/女声/播音腔；items 按分段 key 逐段填讲解词，每段一句话即可），除非用户明确说不要配音，才可省略 narration 并用 hold 控制每页停留秒数。创建成功返回任务ID，渲染需数分钟，不要在本次对话中反复查询，告知用户稍后可用 video_status 查询即可。若引擎未安装，如实告知用户需要先安装视频引擎。",
                 "parameters"=>array(
                     "type"=>"object",
                     "properties"=>array(
@@ -609,6 +614,20 @@ class Ai{
                 "parameters"=>array(
                     "type"=>"object",
                     "properties"=>new \stdClass(),
+                    "additionalProperties"=>false
+                )
+            ),
+            array(
+                "name"=>"generate_speech",
+                "description"=>"将一段文字合成为语音（mp3），返回可直接访问/下载的音频 URL。当用户要求朗读、配音、生成语音、把文字转成音频时使用。文本应一次性完整传入（建议不超过 2000 字）；合成前先按用户意图拟好要朗读的文字内容，不要把对话废话放进语音。",
+                "parameters"=>array(
+                    "type"=>"object",
+                    "properties"=>array(
+                        "text"=>array("type"=>"string","description"=>"要合成的完整文本，用中文或目标语言撰写"),
+                        "voice"=>array("type"=>"string","description"=>"可选，本次使用的音色（覆盖默认配置），如 alloy、nova 或 FunAudioLLM/CosyVoice2-0.5B:alex"),
+                        "instructions"=>array("type"=>"string","description"=>"可选，朗读风格指令，如：语速稍快、温柔的新闻播报风格")
+                    ),
+                    "required"=>array("text"),
                     "additionalProperties"=>false
                 )
             ),
@@ -827,6 +846,24 @@ class Ai{
         }
         return "生图成功：图片URL=".$final."，请将其填入图片字段（如 indexpic），不要改写该 URL";
     }
+    private static function ToolDo_generate_speech($args){
+        $text=trim((string)($args["text"]??""));
+        if($text===""){
+            return "语音合成失败：缺少 text";
+        }
+        $options=array();
+        if(isset($args["voice"]) && trim((string)$args["voice"])!==""){
+            $options["voice"]=trim((string)$args["voice"]);
+        }
+        if(isset($args["instructions"]) && trim((string)$args["instructions"])!==""){
+            $options["instructions"]=trim((string)$args["instructions"]);
+        }
+        $res=self::Tts($text,$options);
+        if($res["error"]!==""){
+            return "语音合成失败：".$res["error"];
+        }
+        return "语音合成成功：音频URL=".$res["url"]."，请把该 URL 告知用户（可直接访问/下载 mp3），不要改写该 URL";
+    }
     private static function ToolDo_video_templates($args){
         if(!class_exists("\\UsualTool\\Video\\Video")){
             return "ut-video 引擎未安装：请在服务器执行 composer require usualtool/ut-video，安装后即可制作视频";
@@ -841,7 +878,13 @@ class Ai{
                 $list[$i]["schema"]=json_decode((string)file_get_contents($schemaFile),true);
             }
         }
-        return json_encode($list,JSON_UNESCAPED_UNICODE);
+        $voices=array_values(array_filter(array_map("trim",explode(",",(string)self::Config()["tts_voices"]??"")),'strlen'));
+        if(!empty($voices)){
+            $tail="\n\n[配音音色清单] narration.voice 必须从下列音色中选取最贴合文案风格的一个（原样传入，不要编造清单之外的音色）：".implode("、",$voices);
+        }else{
+            $tail="\n\n[配音音色清单] 未配置音色清单，narration.voice 用中文风格关键词（如 男声/女声/播音腔），引擎会自动映射。";
+        }
+        return json_encode($list,JSON_UNESCAPED_UNICODE).$tail;
     }
     private static function ToolDo_create_video($args){
         if(!class_exists("\\UsualTool\\Video\\Video")){
@@ -904,7 +947,7 @@ class Ai{
         $name=(string)$name;
         $args=is_array($args)?$args:array();
         $method="ToolDo_".$name;
-        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","generate_image","video_templates","create_video","video_status","video_unlock"),true) || !method_exists(__CLASS__,$method)){
+        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","generate_image","generate_speech","video_templates","create_video","video_status","video_unlock"),true) || !method_exists(__CLASS__,$method)){
             return "未知工具：".$name;
         }
         try{
@@ -963,6 +1006,47 @@ class Ai{
             $fail["error"]="上游未返回图片数据";
         }
         return $fail;
+    }
+    /**
+     * 语音合成（OpenAI 兼容协议），音频存 assets/upload/ai/ 并返回可访问 URL
+     * @param string $text 合成文本
+     * @param array $options 可选：model、voice、response_format、speed、instructions
+     * @return array url、error
+     */
+    public static function Tts($text,$options=array()){
+        $fail=array("url"=>"","error"=>"");
+        $ai=new UAi(self::RunConfig());
+        $res=$ai->Tts((string)$text,is_array($options)?$options:array());
+        if(!empty($res["error"])){
+            $fail["error"]=(string)$res["error"];
+            return $fail;
+        }
+        $binary=(string)($res["binary"]??"");
+        if($binary===""){
+            $fail["error"]="上游未返回音频数据";
+            return $fail;
+        }
+        $url=self::SaveTtsAudio($binary);
+        if($url===""){
+            $fail["error"]="音频保存失败";
+            return $fail;
+        }
+        $fail["url"]=$url;
+        return $fail;
+    }
+    private static function SaveTtsAudio($binary){
+        $sub="ai/".date("Ym")."/";
+        $dir=OPEN_ROOT."/assets/upload/".$sub;
+        if(!is_dir($dir) && !@mkdir($dir,0755,true)){
+            return "";
+        }
+        $name=date("YmdHis")."_tts_".substr(md5($binary.microtime(true)),0,8).".mp3";
+        if(@file_put_contents($dir.$name,$binary)===false){
+            return "";
+        }
+        $cfg=Inc::GetConfig();
+        $appurl=rtrim((string)($cfg["APPURL"]??""),"/");
+        return $appurl."/assets/upload/".$sub.$name;
     }
     /**
      * 流式问答
@@ -1187,7 +1271,7 @@ class Ai{
             $rest=trim(substr($line,5));
             if($rest==="" || strtolower($rest)==="help"){
                 $echo("用法：/tool 工具名 [JSON参数]\r\n");
-                $echo("可用工具：list_modules、describe_module、insert_record、query_records、generate_image、video_templates、create_video、video_status、video_unlock\r\n");
+                $echo("可用工具：list_modules、describe_module、insert_record、query_records、generate_image、generate_speech、video_templates、create_video、video_status、video_unlock\r\n");
                 $echo("示例：/tool video_templates\r\n");
                 $echo("示例：/tool create_video {\"template\":\"vertical-cards\",\"props\":{...}}\r\n");
                 return true;
