@@ -24,6 +24,8 @@ class Ai{
     public static $toolUsed=false;
     public static $prompt=null;
     public static $chatCode="";
+    public static $memoryNote=null;
+    public static $feedbackSaved=false;
     const IDENTITY="你是 UT 框架底层 AI 能力助手，可以管理基于 UT 开发的应用。当被问及身份、是谁、能做什么时，明确说明这一身份。调用工具前尽量少解释，直接执行；拿到所需结果后尽快给出最终回答，避免多余的反复调用。";
     private static function TimeNote(){
         return "今天的日期时间请以".date("Y-m-d H:i:s",time())."为准。";
@@ -31,22 +33,307 @@ class Ai{
     public static function Identity(){
         $config=self::RunConfig();
         $prompt=(string)($config["system_prompt"]??"");
-        return ($prompt!==""?$prompt:self::IDENTITY).self::TimeNote();
+        return ($prompt!==""?$prompt:self::IDENTITY).self::TimeNote().self::MemoryNote();
     }
     public static function WithIdentity($messages){
         $messages=is_array($messages)?array_values($messages):array();
+        $context="";
+        for($i=count($messages)-1;$i>=0;$i--){
+            if(is_array($messages[$i]) && ($messages[$i]["role"]??"")==="user"){
+                $context=(string)($messages[$i]["content"]??"");
+                break;
+            }
+        }
         foreach($messages as $i=>$m){
             if(is_array($m) && isset($m["role"]) && $m["role"]==="system"){
                 $content=(string)($m["content"]??"");
                 if(strpos($content,"今天的日期时间请以")!==false){
                     return $messages;
                 }
-                $messages[$i]["content"]=$content."\n\n".self::TimeNote();
+                $messages[$i]["content"]=$content."\n\n".self::TimeNote().self::MemoryNote($context);
                 return $messages;
             }
         }
         array_unshift($messages,array("role"=>"system","content"=>self::Identity()));
         return $messages;
+    }
+    /**
+     * 长期记忆表存在性
+     * @return bool
+     */
+    private static function MemoryTable(){
+        static $ready=null;
+        if($ready!==null){
+            return $ready;
+        }
+        try{
+            $ready=Data::ModTable("cms_ai_memory")?true:false;
+        }catch(\Throwable $e){
+            $ready=false;
+        }
+        return $ready;
+    }
+    /**
+     * 读取经验教训注入段
+     * @param string $context 当前请求的最后一条用户输入
+     * @return string
+     */
+    public static function MemoryNote($context=""){
+        if(self::$memoryNote===null){
+            $lines=array();
+            try{
+                if(self::MemoryTable()){
+                    $rows=Data::QueryData("cms_ai_memory","content,kind,hits","state=1","hits desc,id desc","0,200");
+                    $list=is_array($rows)?($rows["querydata"]??array()):array();
+                    $picked=self::MemoryPick($list,(string)$context);
+                    foreach($picked as $p){
+                        $lines[]="- ".$p[0];
+                    }
+                }
+            }catch(\Throwable $e){
+                $lines=array();
+            }
+            self::$memoryNote=$lines===array()?"":"\n\n已知经验教训（执行时参考，避免重复犯错）：\n".implode("\n",$lines);
+        }
+        return self::$memoryNote;
+    }
+    /**
+     * 从记忆候选中挑条目
+     * @param array $list 记忆行数组
+     * @param string $context 上下文
+     * @return array
+     */
+    private static function MemoryPick($list,$context){
+        $clean=array();
+        foreach((array)$list as $r){
+            $c=trim((string)($r["content"]??""));
+            if($c!==""){
+                $clean[]=array("content"=>$c,"hits"=>(int)($r["hits"]??0));
+            }
+        }
+        if(empty($clean)){
+            return array();
+        }
+        $keys=self::MemoryKeys($context);
+        if(empty($keys)){
+            return array();
+        }
+        $scored=array();
+        foreach($clean as $row){
+            $score=0;
+            foreach($keys as $k){
+                if(mb_stripos($row["content"],$k)!==false){
+                    $score++;
+                }
+            }
+            if($score>0){
+                $scored[]=array("content"=>$row["content"],"score"=>$score,"hits"=>$row["hits"]);
+            }
+        }
+        usort($scored,function($a,$b){
+            if($a["score"]!==$b["score"]){return $b["score"]-$a["score"];}
+            return $b["hits"]-$a["hits"];
+        });
+        $picked=array();
+        foreach($scored as $row){
+            if(count($picked)>=5){break;}
+            $picked[]=$row["content"];
+        }
+        return $picked;
+    }
+    /**
+     * 从上下文提取匹配关键词
+     * @param string $context
+     * @return array
+     */
+    private static function MemoryKeys($context){
+        $context=trim((string)$context);
+        if(mb_strlen($context)<2){
+            return array();
+        }
+        $stop=array("我们","你们","他们","自己","什么","怎么","这个","那个","一个","一下","可以","需要","帮我","请你","麻烦","现在","时候","就是","还是","已经","然后","但是","如果","因为","所以","这样","那样","其实","真的","可能","应该","没有","不要","不是","不行","不了","的话","一些","一下","这种","那种","最好","尽量","尽量","尽量");
+        $keys=array();
+        if(preg_match_all('/[a-zA-Z0-9_]{2,20}/u',$context,$m)){
+            foreach($m[0] as $t){
+                $t=strtolower($t);
+                if(!in_array($t,$keys,true)){
+                    $keys[]=$t;
+                }
+            }
+        }
+        if(preg_match_all('/[\x{4e00}-\x{9fa5}]{2,}/u',$context,$m)){
+            foreach($m[0] as $seg){
+                $len=mb_strlen($seg);
+                for($n=2;$n<=3;$n++){
+                    for($i=0;$i+$n<=$len;$i++){
+                        $t=mb_substr($seg,$i,$n);
+                        if(in_array($t,$stop,true)||in_array($t,$keys,true)){
+                            continue;
+                        }
+                        $keys[]=$t;
+                    }
+                }
+            }
+        }
+        return array_slice($keys,0,12);
+    }
+    /**
+     * 保存经验
+     * @param array $items [{kind,content}]
+     * @param string $source 来源 chat_code 或 task
+     * @return bool
+     */
+    public static function MemorySave($items,$source=""){
+        try{
+            if(!self::MemoryTable()||empty($items)||!is_array($items)){
+                return false;
+            }
+            $now=date("Y-m-d H:i:s");
+            $saved=false;
+            foreach((array)$items as $it){
+                if(!is_array($it)){continue;}
+                $kind=in_array((string)($it["kind"]??"lesson"),array("mistake","lesson","preference"),true)?(string)$it["kind"]:"lesson";
+                $content=mb_substr(trim((string)($it["content"]??"")),0,200);
+                if($content===""){continue;}
+                $row=Data::QueryData("cms_ai_memory","id,hits","content=? and state=1","","",array($content));
+                $list=is_array($row)?($row["querydata"]??array()):array();
+                if(!empty($list)){
+                    Data::RunYu("update cms_ai_memory set hits=hits+1,lasttime=? where id=?",array($now,(int)$list[0]["id"]));
+                }else{
+                    Data::InsertData("cms_ai_memory",array("kind"=>"?","content"=>"?","source"=>"?","hits"=>"?","state"=>"?","addtime"=>"?","lasttime"=>"?"),array($kind,$content,(string)$source,1,1,$now,$now));
+                }
+                $saved=true;
+            }
+            return $saved;
+        }catch(\Throwable $e){
+            return false;
+        }
+    }
+    /**
+     * 蒸馏器
+     * @param array $ctx 消息上下文
+     * @param bool $failed 本轮是否最终失败
+     * @return bool
+     */
+    public static function MemoryDistill($ctx,$failed=false,$note=""){
+        try{
+            $model=(string)(self::RunConfig()["index_model"]??"");
+            if($model===""){return false;}
+            $tail=array();
+            foreach(array_slice((array)$ctx,-10) as $m){
+                if(!is_array($m)||!isset($m["role"])){continue;}
+                $c=(string)($m["content"]??"");
+                if($m["role"]==="tool"){
+                    $tail[]="工具返回：".mb_substr($c,0,150);
+                }elseif($m["role"]==="assistant" && $c!==""){
+                    $tail[]="模型输出：".mb_substr($c,0,150);
+                }elseif($m["role"]==="user"){
+                    $tail[]="用户指令：".mb_substr($c,0,120);
+                }
+            }
+            if(empty($tail)){return false;}
+            $sys="你是AI执行复盘员。以下是最近一次任务执行的消息片段。提炼最多3条简短可复用经验（每条不超过60字），失败教训优先于成功经验，用泛化表述（不要写具体会话细节）。只返回JSON数组，如 [{\"kind\":\"mistake\",\"content\":\"...\"}]，kind 取 mistake/lesson/preference；无可提炼返回 []。";
+            $res=self::Fetch(array(
+                array("role"=>"system","content"=>$sys),
+                array("role"=>"user","content"=>"执行片段：\n".implode("\n",$tail).($failed?"\n\n注意：本次执行最终失败。":"").($note!==""?"\n\n".$note:""))
+            ),$model);
+            if(!is_array($res)||($res["error"]??"")!==""){return false;}
+            $data=json_decode((string)($res["content"]??""),true);
+            if(!is_array($data)||empty($data)){return false;}
+            return self::MemorySave($data,(string)self::$chatCode);
+        }catch(\Throwable $e){
+            return false;
+        }
+    }
+    /**
+     * 蒸馏记忆
+     * @param array $messages 本轮完整消息
+     * @return bool
+     */
+    public static function FeedbackCapture($messages){
+        try{
+            if(self::$feedbackSaved){
+                return false;
+            }
+            $user="";
+            $prev="";
+            $list=is_array($messages)?$messages:array();
+            for($i=count($list)-1;$i>=0;$i--){
+                $m=$list[$i];
+                if(!is_array($m)||!isset($m["role"])){continue;}
+                if($user==="" && $m["role"]==="user"){
+                    $user=trim((string)($m["content"]??""));
+                }elseif($user!=="" && $prev==="" && $m["role"]==="assistant"){
+                    $prev=trim((string)($m["content"]??""));
+                    break;
+                }
+            }
+            if($user===""){
+                return false;
+            }
+            $env=self::EnvAll();
+            $kw=(string)($env["AI_FEEDBACK_KEYWORDS"]??"");
+            $keywords=$kw!==""?array_values(array_filter(array_map("trim",explode(",",$kw)),'strlen')):array("错了","不对","不是这样","应该是","搞错了");
+            $hit=false;
+            foreach($keywords as $k){
+                if($k!=="" && mb_strpos($user,$k)!==false){
+                    $hit=true;
+                    break;
+                }
+            }
+            if(!$hit){
+                return false;
+            }
+            $ctx=array(array("role"=>"user","content"=>"用户纠正：".$user.($prev!==""?"\n被纠正的AI回答：".mb_substr($prev,0,300):"")));
+            return self::MemoryDistill($ctx,false,"这是用户对AI上一轮回答的纠错，请提炼为可复用教训（kind 用 mistake 或 preference）");
+        }catch(\Throwable $e){
+            return false;
+        }
+    }
+    /**
+     * 反思器：任务失败后诊断根因并给出换思路的修正策略
+     * @param array $ctx 消息上下文
+     * @param string $reason 失败原因
+     * @param string $model 模型
+     * @return array{diagnosis:string,strategy:string,retry:bool}
+     */
+    private static function ReflectPass($ctx,$reason,$model){
+        $fail=array("diagnosis"=>"","strategy"=>"","retry"=>false);
+        try{
+            $tail=array();
+            foreach(array_slice((array)$ctx,-12) as $m){
+                if(!is_array($m)||!isset($m["role"])){continue;}
+                $c=trim((string)($m["content"]??""));
+                if($c===""){continue;}
+                $tail[]="[".$m["role"]."] ".mb_substr($c,0,200);
+            }
+            if(empty($tail)){return $fail;}
+            $sys="你是AI任务复盘员。一次基于工具调用的任务执行失败了，请诊断根因并给出换思路的修正策略。只返回JSON：{\"diagnosis\":\"根因（60字内）\",\"strategy\":\"修正策略（120字内，必须换一种做法而非原样重试）\",\"retry\":true或false}。若判断为上游服务故障等环境问题，retry=false。";
+            $res=self::Fetch(array(
+                array("role"=>"system","content"=>$sys),
+                array("role"=>"user","content"=>"失败原因：".$reason."\n\n执行片段：\n".implode("\n",$tail))
+            ),$model);
+            if(!is_array($res)||($res["error"]??"")!==""){return $fail;}
+            $data=json_decode((string)($res["content"]??""),true);
+            if(!is_array($data)){return $fail;}
+            return array(
+                "diagnosis"=>(string)($data["diagnosis"]??""),
+                "strategy"=>(string)($data["strategy"]??""),
+                "retry"=>!empty($data["retry"])
+            );
+        }catch(\Throwable $e){
+            return $fail;
+        }
+    }
+    /**
+     * 构造复盘重试消息
+     * @param string $diagnosis 根因
+     * @param string $strategy 修正策略
+     * @param string $reason 原始失败原因
+     * @return array
+     */
+    private static function ReflectMessage($diagnosis,$strategy,$reason){
+        return array("role"=>"user","content"=>"[系统复盘] 刚才的执行失败了（".$reason."）。\n根因诊断：".$diagnosis."\n修正策略：".$strategy."\n请按修正策略换一种思路重新执行；如确实无法完成，直接向用户说明原因。");
     }
     public static function EnvFile(){
         $rootfile=UTF_ROOT."/.ut-ai.env";
@@ -215,7 +502,7 @@ class Ai{
      * 取一轮回答
      * @param array $messages
      * @param string $model
-     * @param array $options 可选：tools、tool_choice 等，原样透传给上游
+     * @param array $options 可选
      * @return array
      */
     public static function Fetch($messages,$model,$options=array()){
@@ -286,13 +573,41 @@ class Ai{
         $rounds=0;
         $maxRounds=max(1,min(10,(int)$maxRounds));
         $opts=empty($tools)?array():array("tools"=>$tools,"tool_choice"=>"auto");
-        while($rounds<$maxRounds){
+        $reflected=false;
+        self::$feedbackSaved=false;
+        while(true){
+            if($rounds>=$maxRounds){
+                if(!$reflected){
+                    $reflected=true;
+                    $r=self::ReflectPass($ctx,"达到最大工具轮次(".$maxRounds."轮)仍未得到最终回答",$model);
+                    if($r["retry"]){
+                        $ctx[]=self::ReflectMessage($r["diagnosis"],$r["strategy"],"达到最大工具轮次");
+                        self::MemoryDistill($ctx,true);
+                        $maxRounds=$rounds+4;
+                        continue;
+                    }
+                    self::MemoryDistill($ctx,true);
+                }else{
+                    self::MemoryDistill($ctx,true);
+                }
+                return array("content"=>"","reasoning"=>"","usage"=>$usage,"tool_calls"=>$calls,"error"=>"达到最大工具轮次，未得到最终回答","messages"=>$ctx);
+            }
             $rounds++;
             $res=self::Fetch($ctx,$model,$opts);
             foreach((array)($res["usage"]??array()) as $k=>$v){
                 $usage[$k]=(int)($usage[$k]??0)+(int)$v;
             }
             if($res["error"]!==""){
+                if(!$reflected){
+                    $reflected=true;
+                    $r=self::ReflectPass($ctx,$res["error"],$model);
+                    if($r["retry"]){
+                        $ctx[]=self::ReflectMessage($r["diagnosis"],$r["strategy"],$res["error"]);
+                        self::MemoryDistill($ctx,true);
+                        continue;
+                    }
+                }
+                self::MemoryDistill($ctx,true);
                 return array("content"=>"","reasoning"=>"","usage"=>$usage,"tool_calls"=>$calls,"error"=>$res["error"],"messages"=>$ctx);
             }
             $assistant=array("role"=>"assistant","content"=>(string)$res["content"]);
@@ -303,6 +618,9 @@ class Ai{
             if(empty($list)){
                 if(is_callable($onEvent)){
                     call_user_func($onEvent,"done",array("content"=>$res["content"],"rounds"=>$rounds));
+                }
+                if($reflected){
+                    self::MemoryDistill($ctx,false);
                 }
                 return array("content"=>$res["content"],"reasoning"=>$res["reasoning"],"usage"=>$usage,"tool_calls"=>$calls,"error"=>"","messages"=>$ctx);
             }
@@ -618,6 +936,18 @@ class Ai{
                 )
             ),
             array(
+                "name"=>"record_feedback",
+                "description"=>"当用户指出你的回答有错误、不符合要求、或明确纠正你的做法时，立即调用本工具记录教训，然后继续正常回答用户。content 用一句话概括「错误做法→正确做法」（60字内，泛化表述，不写具体会话细节）。",
+                "parameters"=>array(
+                    "type"=>"object",
+                    "properties"=>array(
+                        "content"=>array("type"=>"string","description"=>"一句话教训，如：生成视频时必须传 narration 配音，否则成片无声"),
+                        "kind"=>array("type"=>"string","enum"=>array("mistake","lesson","preference"),"description"=>"mistake=自身错误 lesson=通用经验 preference=用户偏好，默认 mistake")
+                    ),
+                    "required"=>array("content"),"additionalProperties"=>false
+                )
+            ),
+            array(
                 "name"=>"generate_speech",
                 "description"=>"将一段文字合成为语音（mp3），返回可直接访问/下载的音频 URL。当用户要求朗读、配音、生成语音、把文字转成音频时使用。文本应一次性完整传入（建议不超过 2000 字）；合成前先按用户意图拟好要朗读的文字内容，不要把对话废话放进语音。",
                 "parameters"=>array(
@@ -864,6 +1194,17 @@ class Ai{
         }
         return "语音合成成功：音频URL=".$res["url"]."，请把该 URL 告知用户（可直接访问/下载 mp3），不要改写该 URL";
     }
+    private static function ToolDo_record_feedback($args){
+        $content=trim((string)($args["content"]??""));
+        if($content===""){
+            return "缺少 content";
+        }
+        $kind=in_array((string)($args["kind"]??""),array("mistake","lesson","preference"),true)?(string)$args["kind"]:"mistake";
+        $ok=self::MemorySave(array(array("kind"=>$kind,"content"=>$content)),(string)self::$chatCode);
+        // 标记本轮已由 AI 主动记录，FeedbackCapture 关键词兜底将跳过，避免重复
+        self::$feedbackSaved=true;
+        return $ok?"已记录教训，后续任务会自动参考。":"记忆存储暂不可用，本轮对话中注意即可。";
+    }
     private static function ToolDo_video_templates($args){
         if(!class_exists("\\UsualTool\\Video\\Video")){
             return "ut-video 引擎未安装：请在服务器执行 composer require usualtool/ut-video，安装后即可制作视频";
@@ -947,7 +1288,7 @@ class Ai{
         $name=(string)$name;
         $args=is_array($args)?$args:array();
         $method="ToolDo_".$name;
-        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","generate_image","generate_speech","video_templates","create_video","video_status","video_unlock"),true) || !method_exists(__CLASS__,$method)){
+        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","generate_image","generate_speech","record_feedback","video_templates","create_video","video_status","video_unlock"),true) || !method_exists(__CLASS__,$method)){
             return "未知工具：".$name;
         }
         try{
@@ -1271,7 +1612,7 @@ class Ai{
             $rest=trim(substr($line,5));
             if($rest==="" || strtolower($rest)==="help"){
                 $echo("用法：/tool 工具名 [JSON参数]\r\n");
-                $echo("可用工具：list_modules、describe_module、insert_record、query_records、generate_image、generate_speech、video_templates、create_video、video_status、video_unlock\r\n");
+                $echo("可用工具：list_modules、describe_module、insert_record、query_records、generate_image、generate_speech、record_feedback、video_templates、create_video、video_status、video_unlock\r\n");
                 $echo("示例：/tool video_templates\r\n");
                 $echo("示例：/tool create_video {\"template\":\"vertical-cards\",\"props\":{...}}\r\n");
                 return true;
@@ -1308,7 +1649,11 @@ class Ai{
         $toolLog=array();
         $lastError="";
         $failedCount=0;
-        for($round=1;$round<=(int)$maxRounds;$round++){
+        $reflected=false;
+        self::$feedbackSaved=false;
+        for($round=1;;$round++){
+            $limit=(int)$maxRounds+($reflected?4:0);
+            if($round>$limit){break;}
             $roundContent="";
             $roundToolCalls=array();
             $failed=false;
@@ -1343,20 +1688,41 @@ class Ai{
                 array("tools"=>$tools,"tool_choice"=>"auto")
             );
             if($failed){
-                // 流式调用失败：自动重试一次，仍失败则终止并携带真实报错
                 $failedCount++;
-                if($failedCount<2 && $round<(int)$maxRounds){continue;}
+                if($failedCount<2 && $round<$limit){continue;}
+                if($failedCount>=2 && !$reflected){
+                    $reflected=true;
+                    $r=self::ReflectPass($ctx,$lastError!==""?$lastError:"流式调用失败",$model);
+                    if($r["retry"]){
+                        $ctx[]=self::ReflectMessage($r["diagnosis"],$r["strategy"],$lastError!==""?$lastError:"流式调用失败");
+                        self::MemoryDistill($ctx,true);
+                        $failedCount=0;
+                        continue;
+                    }
+                    self::MemoryDistill($ctx,true);
+                }
                 break;
             }
             $failedCount=0;
             if(trim($roundContent)!==""){$lastContent=$roundContent;}
             if(empty($roundToolCalls)){
-                // 上游偶发只流出空白字符（如 "\n"）即结束，视为无效回答：继续下一轮或走兜底
                 if(trim($roundContent)!==""){
                     $reply=$roundContent;
                     break;
                 }
-                if($round>=(int)$maxRounds){break;}
+                if($round>=$limit){
+                    if(!$reflected){
+                        $reflected=true;
+                        $r=self::ReflectPass($ctx,"工具调用已用尽仍未得到有效回答",$model);
+                        if($r["retry"]){
+                            $ctx[]=self::ReflectMessage($r["diagnosis"],$r["strategy"],"已达到最大工具轮次");
+                            self::MemoryDistill($ctx,true);
+                            continue;
+                        }
+                        self::MemoryDistill($ctx,true);
+                    }
+                    break;
+                }
                 continue;
             }
             if(is_callable($onEvent)){$onEvent("busy","");}
@@ -1384,6 +1750,9 @@ class Ai{
             }else{
                 $reply="已达到最大工具轮次，未得到最终回答。";
             }
+            self::MemoryDistill($ctx,true);
+        }elseif($reflected){
+            self::MemoryDistill($ctx,false);
         }
         return $reply;
     }
