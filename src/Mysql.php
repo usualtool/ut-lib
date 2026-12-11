@@ -497,6 +497,16 @@ class Mysql{
                 $old->close();
             }
         }
+        if($stmt instanceof \mysqli_stmt){
+            try{
+                if($stmt->field_count>0){
+                    $stmt->free_result();
+                }
+                $stmt->reset();
+            }catch(\Throwable $e){
+                error_log("[UT-SQL] YuPoolPut 清理失败: ".$e->getMessage());
+            }
+        }
         self::$YuPool[$key]=$stmt;
     }
     private static function YuPoolDrop($stmt){

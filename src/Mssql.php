@@ -425,6 +425,9 @@ class Mssql{
         if($poolable && self::$YuReuse){
             $key=self::YuKey($sql,$param,$db);
             if(isset(self::$YuPool[$key]) && empty(self::$YuBusy[$key])){
+                if(is_resource(self::$YuPool[$key]["stmt"])){
+                    @sqlsrv_cancel(self::$YuPool[$key]["stmt"]);
+                }
                 $count=count(self::$YuPool[$key]["vals"]);
                 for($i=0;$i<$count;$i++){
                     self::$YuPool[$key]["vals"][$i]=array_key_exists($i,$param) ? $param[$i] : null;
