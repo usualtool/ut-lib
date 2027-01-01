@@ -534,6 +534,152 @@ class Ai{
             "error"=>""
         );
     }
+
+    /**
+     * 排查错误
+     * @param string $log 日志正文
+     * @param string $context 可选上下文
+     * @return array
+     */
+    public static function DiagnoseLog($log,$context=""){
+        $result=array(
+            "level"=>"","severity"=>2,"summary"=>"","cause"=>"","fix"=>"",
+            "file"=>"", "line"=>0,"raw"=>"","notice"=>"","error"=>""
+        );
+        $log=trim((string)$log);
+        if($log===""){
+            $result["error"]="日志内容为空";
+            return $result;
+        }
+        $result["raw"]=mb_substr($log,0,600);
+        $loc=self::LogLocation($log);
+        $result["file"]=$loc[0];
+        $result["line"]=$loc[1];
+        $ask=array(
+            array("role"=>"system","content"=>"你是 PHP 生产环境的错误诊断工程师。只输出 JSON，不要输出 Markdown 代码块，不要任何解释性文字。"),
+            array("role"=>"user","content"=>implode("\n",array(
+                "请诊断下面这条 PHP 错误日志。",
+                '只输出 JSON，每个字段都要简短：{"level":"Fatal|Parse|Warning|Notice|Deprecated|Other","severity":1-5,"summary":"发生了什么，不超过30字","cause":"根本原因，不超过60字","fix":"修复方向，不超过120字，不要贴代码"}',
+                "severity 取值含义：1=可忽略，2=需关注，3=影响部分功能，4=影响主要功能，5=站点不可用。",
+                $context===""?"":"已知上下文：".$context,
+                "",
+                "日志：",
+                mb_substr($log,0,2000)
+            )))
+        );
+        $model=self::Config()["index_model"];
+        $answer=self::Fetch($ask,$model,array("reasoning_effort"=>"low"));
+        if($answer["error"]!=="" && preg_match('/reasoning|effort|思考|思考模式|low|high|max/i',$answer["error"])===1){
+            $answer=self::Fetch($ask,$model);
+        }
+        if($answer["error"]!==""){
+            $result["error"]=$answer["error"];
+            return $result;
+        }
+        list($data,$partial)=self::ParseReply($answer["content"]);
+        if(!is_array($data) || (trim((string)($data["summary"]??""))==="" && trim((string)($data["cause"]??""))==="")){
+            $result["error"]="AI 输出无法解析，原始返回：".mb_substr(trim($answer["content"]),0,300);
+            return $result;
+        }
+        $result["level"]=isset($data["level"])?trim((string)$data["level"]):"";
+        $result["severity"]=isset($data["severity"])?max(1,min(5,intval($data["severity"]))):2;
+        $result["summary"]=isset($data["summary"])?trim((string)$data["summary"]):"";
+        $result["cause"]=isset($data["cause"])?trim((string)$data["cause"]):"";
+        $result["fix"]=isset($data["fix"])?trim((string)$data["fix"]):"";
+        if($partial){
+            $result["notice"]="AI 输出不完整，已提取可用部分";
+        }elseif($result["summary"]!=="" && ($result["cause"]==="" || $result["fix"]==="")){
+            $result["notice"]="AI 未给出完整的原因或修复建议";
+        }
+        return $result;
+    }
+    /**
+     * 从日志中提取文件与行号
+     * @param string $log
+     * @return array
+     */
+    public static function LogLocation($log){
+        $log=(string)$log;
+        $pat='([A-Za-z]:(?:\\\\|/)[^\s"\'<>|]*?\.php|/[^\s"\'<>|]*?\.php)';
+        if(preg_match_all('~'.$pat.':(\d+)~',$log,$m,PREG_SET_ORDER)>0){
+            $last=end($m);
+            return array($last[1],intval($last[2]));
+        }
+        if(preg_match_all('~'.$pat.' on line (\d+)~i',$log,$m,PREG_SET_ORDER)>0){
+            $last=end($m);
+            return array($last[1],intval($last[2]));
+        }
+        if(preg_match('~'.$pat.'~',$log,$m)===1){
+            return array($m[1],0);
+        }
+        return array("",0);
+    }
+    /**
+     * 解析模型返回
+     * @param string $text
+     * @return array
+     */
+    private static function ParseReply($text){
+        $text=preg_replace('/^```[a-zA-Z]*\s*/','',trim((string)$text));
+        $text=trim(preg_replace('/\s*```$/','',$text));
+        if($text!==""){
+            $data=json_decode($text,true);
+            if(is_array($data)){
+                return array($data,false);
+            }
+        }
+        $start=$text===""?false:strpos($text,"{");
+        if($start!==false){
+            $body=substr($text,$start);
+            $end=strrpos($body,"}");
+            if($end!==false){
+                $data=json_decode(substr($body,0,$end+1),true);
+                if(is_array($data)){
+                    return array($data,false);
+                }
+            }
+            $body=rtrim($body);
+            $body=rtrim($body,",");
+            if($body!==""){
+                $len=strlen($body);
+                $inStr=false;
+                $esc=false;
+                $stack=array();
+                for($i=0;$i<$len;$i++){
+                    $ch=$body[$i];
+                    if($inStr){
+                        if($esc){ $esc=false; }
+                        elseif($ch==="\\"){ $esc=true; }
+                        elseif($ch==='"'){ $inStr=false; }
+                        continue;
+                    }
+                    if($ch==='"'){ $inStr=true; }
+                    elseif($ch==="{"){ $stack[]="}"; }
+                    elseif($ch==="["){ $stack[]="]"; }
+                    elseif(($ch==="}" || $ch==="]") && !empty($stack)){ array_pop($stack); }
+                }
+                if($inStr){ $body.='"'; }
+                while(!empty($stack)){ $body.=array_pop($stack); }
+                $data=json_decode($body,true);
+                if(is_array($data)){
+                    return array($data,false);
+                }
+            }
+        }
+        $out=array();
+        foreach(array("level","summary","cause","fix") as $key){
+            if(preg_match('/"'.$key.'"\s*:\s*"((?:[^"\\\\]|\\\\.)*)"/s',$text,$m)===1){
+                $v=json_decode('"'.$m[1].'"',true);
+                $out[$key]=is_string($v)?$v:stripslashes($m[1]);
+            }elseif(preg_match('/"'.$key.'"\s*:\s*"(.*)$/s',$text,$m)===1){
+                $out[$key]=rtrim(stripslashes($m[1]),'"');
+            }
+        }
+        if(preg_match('/"severity"\s*:\s*(\d)/',$text,$m)===1){
+            $out["severity"]=intval($m[1]);
+        }
+        return array($out,true);
+    }
     /**
      * 构造工具
      * @param array $functions
@@ -881,6 +1027,22 @@ class Ai{
                 )
             ),
             array(
+                "name"=>"update_record",
+                "description"=>"修改指定模块数据表中已存在的记录。用于改标题、改内容、改状态、改分类、上下架、改价格库存等一切「更新/修改已有内容」的需求。必须先调用 describe_module 了解表结构；不确定记录 ID 时先用 query_records 查到目标记录及其 ID。必须给出 id（可多个，英文逗号分隔）或 where 条件之一，不允许无条件整表更新；data 只写需要修改的字段，其余字段保持原值。where 仅支持「字段 运算符 值」并用 and 连接，如 catid=9 and status=1。修改成功后立即根据返回结果回答用户，不要反复调用工具确认。",
+                "parameters"=>array(
+                    "type"=>"object",
+                    "properties"=>array(
+                        "module"=>array("type"=>"string","description"=>"模块标识 mid 或模块中文名"),
+                        "table"=>array("type"=>"string","description"=>"要修改的表名，必须是 describe_module 返回的 tables 中的表名"),
+                        "id"=>array("type"=>"string","description"=>"要修改的记录 ID，多个用英文逗号分隔；与 where 二选一，能确定 ID 时优先用 id"),
+                        "where"=>array("type"=>"string","description"=>"修改条件（不含 where 关键字），仅支持「字段 运算符 值」并用 and 连接，如 catid=9 and status=1；只有在无法确定 ID 时才使用"),
+                        "data"=>array("type"=>"object","description"=>"字段名到新值的对象，字段名必须来自该表结构，值为字符串或数字")
+                    ),
+                    "required"=>array("module","table","data"),
+                    "additionalProperties"=>false
+                )
+            ),
+            array(
                 "name"=>"generate_image",
                 "description"=>"根据文字描述生成一张配图，返回可直接使用的图片 URL。当用户要求文章/商品/视频配图、封面、图文、插图时使用。必须以本次内容的最终标题为依据生成画面描述（prompt），让画面与标题主题一致；拿到 URL 后填入写入数据的图片字段（如 indexpic）；若用户要求的是图文/插图（图片插入正文内），则将 URL 以 <img src=\"图片URL\"> 形式插入正文字段的合适位置。",
                 "parameters"=>array(
@@ -1073,6 +1235,80 @@ class Ai{
             $echo[$k]=self::MaskValue((string)$k,$v,$table);
         }
         return "写入成功：表=".$table."，ID=".(is_numeric($id)?$id:"未知")."，字段=".json_encode($echo,JSON_UNESCAPED_UNICODE);
+    }
+    private static function ToolDo_update_record($args){
+        list($m,$table,$err)=self::ToolResolveTable($args["module"]??"",$args["table"]??"");
+        if($err!==""){
+            return "修改失败：".$err;
+        }
+        $data=isset($args["data"])?$args["data"]:array();
+        if(!is_array($data) || empty($data)){
+            return "修改失败：data 不能为空";
+        }
+        $fields=self::ToolFieldMap($m["mid"],$table);
+        if(empty($fields)){
+            return "修改失败：无法解析表结构";
+        }
+        $row=array();
+        foreach($data as $k=>$v){
+            $k=(string)$k;
+            if(!isset($fields[$k]) || !empty($fields[$k]["auto_increment"]) || is_array($v) || is_object($v)){
+                continue;
+            }
+            $row[$k]=HtmlFilter::Sanitize((string)$v);
+        }
+        if(isset($fields["edittime"]) && !isset($row["edittime"])){
+            $row["edittime"]=date("Y-m-d H:i:s");
+        }
+        if(empty($row)){
+            return "修改失败：没有可修改的字段，请先用 describe_module 查看表结构";
+        }
+        $where="";
+        $idraw=trim((string)($args["id"]??""));
+        if($idraw!==""){
+            $ids=array();
+            foreach(explode(",",$idraw) as $one){
+                $one=trim($one);
+                if($one!=="" && ctype_digit($one)){
+                    $ids[]=intval($one);
+                }
+            }
+            if(empty($ids)){
+                return "修改失败：id 必须是数字，多个 ID 用英文逗号分隔";
+            }
+            $where="id in (".implode(",",$ids).")";
+        }else{
+            $raw=preg_replace('/\s+/',' ',trim((string)($args["where"]??"")));
+            if($raw===""){
+                return "修改失败：必须给出 id 或 where 条件，不允许整表更新";
+            }
+            $parts=array();
+            foreach(preg_split('/\s+and\s+/i',$raw) as $seg){
+                $seg=trim($seg);
+                if(preg_match('/^([A-Za-z_][A-Za-z0-9_]*)\s*(=|!=|<>|>=|<=|>|<|like)\s*(\'[^\']*\'|"[^"]*"|[A-Za-z0-9_\-\.]+)$/i',$seg,$mm)!==1){
+                    return "修改失败：where 只支持「字段 运算符 值」并用 and 连接，如 catid=9 and status=1";
+                }
+                if(strpos($mm[3],"\\")!==false){
+                    return "修改失败：where 的取值不支持反斜杠";
+                }
+                if(!isset($fields[$mm[1]])){
+                    return "修改失败：where 中的字段 ".$mm[1]." 不属于表 ".$table."，请先用 describe_module 查看字段";
+                }
+                if(strtolower($mm[1])==="id" && !ctype_digit(trim($mm[3],"'\""))){
+                    return "修改失败：id 条件必须是数字";
+                }
+                $parts[]=$mm[1]." ".strtolower($mm[2])." ".$mm[3];
+            }
+            $where=implode(" and ",$parts);
+        }
+        if(!Data::UpdateData($table,$row,$where)){
+            return "修改失败：数据库未更新，请检查条件是否命中记录、必填字段是否冲突";
+        }
+        $echo=array();
+        foreach($row as $k=>$v){
+            $echo[$k]=self::MaskValue((string)$k,$v,$table);
+        }
+        return "修改成功：表=".$table."，条件=".$where."，已更新字段=".json_encode($echo,JSON_UNESCAPED_UNICODE);
     }
     private static function ToolDo_query_records($args){
         list($m,$table,$err)=self::ToolResolveTable($args["module"]??"",$args["table"]??"");
@@ -1288,7 +1524,7 @@ class Ai{
         $name=(string)$name;
         $args=is_array($args)?$args:array();
         $method="ToolDo_".$name;
-        if(!in_array($name,array("list_modules","describe_module","insert_record","query_records","generate_image","generate_speech","record_feedback","video_templates","create_video","video_status","video_unlock"),true) || !method_exists(__CLASS__,$method)){
+        if(!in_array($name,array("list_modules","describe_module","insert_record","update_record","query_records","generate_image","generate_speech","record_feedback","video_templates","create_video","video_status","video_unlock"),true) || !method_exists(__CLASS__,$method)){
             return "未知工具：".$name;
         }
         try{
